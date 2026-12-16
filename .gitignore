@@ -1,0 +1,10 @@
+tmp/
+
+# Local environment (copy from .env.example)
+.env
+.idea/
+# GoLand HTTP Client secrets (tokens, passwords for api.http)
+http-client.private.env.json
+
+# Local HTTPS certificates from `make certs` (contain a private key)
+.certs/

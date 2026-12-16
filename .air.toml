@@ -1,0 +1,43 @@
+# Live reload for local development: rebuilds and restarts the API when Go or
+# SQL files change. Run `air` (if installed) or `make run/live`.
+root = "."
+tmp_dir = "tmp"
+
+# Same settings as `make run`. Missing file is fine (defaults apply).
+env_files = [".env"]
+
+[build]
+cmd = "go build -o ./tmp/api ./cmd/api"
+entrypoint = ["./tmp/api"]
+
+# .sql covers migrations (embedded in the binary and applied on start) and
+# sqlc query files. After changing queries, run `make sqlc`: the regenerated
+# Go code then triggers the rebuild.
+include_ext = ["go", "sql"]
+exclude_dir = ["tmp", ".git", ".github", ".idea"]
+exclude_regex = ["_test\\.go$"]
+exclude_unchanged = true
+
+# Wait for a burst of saves to settle before rebuilding.
+delay = 200 # ms
+# Keep the last good build running if the new one fails to compile.
+stop_on_error = false
+
+# Send SIGINT so the server shuts down gracefully (finishing in-flight
+# requests), and only kill it if it's still running after kill_delay.
+send_interrupt = true
+kill_delay = 5000 # ms
+
+[log]
+time = false
+
+[screen]
+clear_on_rebuild = false
+keep_scroll = true
+
+[misc]
+clean_on_exit = true
+
+[proxy]
+# Browser live-reload proxy; not useful for a JSON API.
+enabled = false

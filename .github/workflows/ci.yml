@@ -1,0 +1,22 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      # Runs the tests (Docker is available on ubuntu runners, so the
+      # testcontainers integration tests run here too), then the
+      # formatting, vet, staticcheck and govulncheck checks.
+      - name: Audit
+        run: make audit

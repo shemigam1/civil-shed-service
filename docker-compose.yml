@@ -1,0 +1,23 @@
+# Local development database. The API runs on the host (make run / make run/live).
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: civilshed
+      POSTGRES_USER: civilshed
+      POSTGRES_PASSWORD: civilshed
+    ports:
+      # Host port 5433 so it never clashes with a locally installed Postgres on 5432.
+      - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U civilshed -d civilshed"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+volumes:
+  postgres_data:

@@ -1,0 +1,68 @@
+# Requests for GoLand's HTTP Client. Pick an environment (from
+# http-client.env.json) in the selector at the top, then press ▶ next to a
+# request. Each request checks its own response; results show in the Tests tab.
+#
+# Start the server first: make db/up && make run/live
+
+### Health check: server up, database reachable
+GET {{base}}/api/status
+
+> {%
+    client.test("200 with database ok", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.status === "ok", "status field " + response.body.status);
+        client.assert(response.body.database === "ok", "database " + response.body.database);
+    });
+    client.test("has a request ID", () => {
+        client.assert(response.headers.valueOf("X-Request-ID"), "missing X-Request-ID");
+    });
+%}
+
+### Wrong method: JSON 405 with an Allow header
+POST {{base}}/api/status
+
+> {%
+    client.test("405 method_not_allowed", () => {
+        client.assert(response.status === 405, "status " + response.status);
+        client.assert(response.body.error.code === "method_not_allowed", "code " + response.body.error.code);
+        client.assert(response.headers.valueOf("Allow").includes("GET"), "Allow header");
+    });
+%}
+
+### Unknown API route: JSON 404
+GET {{base}}/api/nope
+
+> {%
+    client.test("404 not_found", () => {
+        client.assert(response.status === 404, "status " + response.status);
+        client.assert(response.body.error.code === "not_found", "code " + response.body.error.code);
+    });
+%}
+
+### Outside /api: also a JSON 404 (the app's pages aren't served by Go)
+GET {{base}}/status
+
+> {%
+    client.test("404 not_found", () => {
+        client.assert(response.status === 404, "status " + response.status);
+        client.assert(response.body.error.code === "not_found", "code " + response.body.error.code);
+    });
+%}
+
+### Cross-site browser POST: blocked (CSRF protection for the session cookie)
+# The HTTP Client sends no browser headers, so this one is added by hand.
+POST {{base}}/api/status
+Sec-Fetch-Site: cross-site
+
+> {%
+    client.test("403 cross_origin_request", () => {
+        client.assert(response.status === 403, "status " + response.status);
+        client.assert(response.body.error.code === "cross_origin_request", "code " + response.body.error.code);
+    });
+%}
+
+###
+# curl localhost:6688/api/status
+GET localhost:6688/api/status
+
+###

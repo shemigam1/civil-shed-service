@@ -1,0 +1,55 @@
+version: "2"
+
+# Per-module layout: each module keeps its SQL next to its code and gets its
+# own generated package.
+#
+#   internal/<module>/queries/*.sql   queries you write (-- name: Foo :one)
+#   internal/<module>/store/          generated code, package store; never edit,
+#                                      run `make sqlc` instead
+#
+# Hand-written code for a module goes in the module package, not in store/.
+#
+# Every module reads the whole schema from the goose migrations, but
+# omit_unused_structs keeps only the table structs that module's queries use.
+#
+# Adding a module: write its first query, then copy the template at the bottom
+# into `sql:` and replace <module>. sqlc refuses to run until at least one
+# module is listed and every listed module has a query, so `make sqlc` skips
+# generation until then.
+
+# Type mappings shared by every module.
+overrides:
+  go:
+    overrides:
+      # IDs are UUIDv7; google/uuid has NewV7() for generating them.
+      - db_type: uuid
+        go_type: github.com/google/uuid.UUID
+      - db_type: uuid
+        nullable: true
+        go_type:
+          import: github.com/google/uuid
+          type: UUID
+          pointer: true
+      - db_type: timestamptz
+        go_type: time.Time
+      - db_type: timestamptz
+        nullable: true
+        go_type:
+          type: time.Time
+          pointer: true
+
+sql:
+  # Template, one per module:
+  #
+  # - name: <module>
+  #   engine: postgresql
+  #   schema: internal/migrations
+  #   queries: internal/<module>/queries
+  #   gen:
+  #     go:
+  #       package: store
+  #       out: internal/<module>/store
+  #       sql_package: pgx/v5
+  #       emit_pointers_for_null_types: true
+  #       emit_empty_slices: true
+  #       omit_unused_structs: true
