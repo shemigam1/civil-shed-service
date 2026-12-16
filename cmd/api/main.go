@@ -10,6 +10,9 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/riverqueue/river"
+
 	"github.com/shemigami/civil-shed-service/internal/auth"
 	"github.com/shemigami/civil-shed-service/internal/clock"
 	"github.com/shemigami/civil-shed-service/internal/database"
@@ -65,8 +68,12 @@ type config struct {
 	}
 	// otpSecret keys the HMAC of one-time sign-in codes.
 	otpSecret string
-	// mailDriver picks how email is sent: "log" (development only) for now.
-	mailDriver string
+	mail      struct {
+		// driver is "log" (development only: prints emails) or "resend".
+		driver       string
+		from         string
+		resendAPIKey string
+	}
 }
 
 type application struct {
@@ -77,6 +84,8 @@ type application struct {
 	identity     *identity.Service
 	identityHTTP *identity.Handler
 	cookie       auth.Cookie
+
+	jobs *river.Client[pgx.Tx]
 }
 
 func run(logger *slog.Logger) error {
@@ -120,10 +129,21 @@ func run(logger *slog.Logger) error {
 		return fmt.Errorf("OTP_SECRET is the development value from .env.example; set a real one")
 	}
 
-	cfg.mailDriver = env.GetString("MAIL_DRIVER", "log")
-	if cfg.mailDriver == "log" && cfg.appEnv != "development" {
-		// The log mailer writes sign-in codes to the logs.
-		return fmt.Errorf("MAIL_DRIVER=log is only allowed when APP_ENV=development")
+	cfg.mail.driver = env.GetString("MAIL_DRIVER", "log")
+	cfg.mail.from = env.GetString("MAIL_FROM", "")
+	cfg.mail.resendAPIKey = env.GetString("RESEND_API_KEY", "")
+	switch cfg.mail.driver {
+	case "log":
+		if cfg.appEnv != "development" {
+			// The log mailer writes sign-in codes to the logs.
+			return fmt.Errorf("MAIL_DRIVER=log is only allowed when APP_ENV=development")
+		}
+	case "resend":
+		if cfg.mail.resendAPIKey == "" || cfg.mail.from == "" {
+			return fmt.Errorf("MAIL_DRIVER=resend needs RESEND_API_KEY and MAIL_FROM")
+		}
+	default:
+		return fmt.Errorf("MAIL_DRIVER must be log or resend, got %q", cfg.mail.driver)
 	}
 
 	showVersion := flag.Bool("version", false, "display version and exit")
@@ -150,18 +170,23 @@ func run(logger *slog.Logger) error {
 		}
 	}
 
-	var mailer mail.Mailer
-	switch cfg.mailDriver {
-	case "log":
-		mailer = mail.LogMailer{Logger: logger}
-	default:
-		return fmt.Errorf("MAIL_DRIVER %q not supported yet", cfg.mailDriver)
+	var mailer mail.Mailer = mail.LogMailer{Logger: logger}
+	if cfg.mail.driver == "resend" {
+		mailer = mail.NewResend(cfg.mail.resendAPIKey, cfg.mail.from)
+		if cfg.appEnv == "development" {
+			mailer = mail.AlsoLog{Logger: logger, Next: mailer}
+		}
 	}
 
 	clk := clock.Real{}
 	cookie := auth.Cookie{Now: clk.Now}
 
-	identitySvc, err := identity.NewService(db, clk, mailer, identity.Config{OTPSecret: []byte(cfg.otpSecret)})
+	jobs, err := newJobs(db, logger, mailer, clk)
+	if err != nil {
+		return err
+	}
+
+	identitySvc, err := identity.NewService(db, clk, mail.RiverOutbox{Client: jobs}, identity.Config{OTPSecret: []byte(cfg.otpSecret)})
 	if err != nil {
 		return err
 	}
@@ -172,6 +197,11 @@ func run(logger *slog.Logger) error {
 	defer stopBackground()
 	identityHTTP.SweepLimits(bgCtx)
 
+	// Workers start now; serveHTTP stops them after the HTTP server.
+	if err := jobs.Start(bgCtx); err != nil {
+		return err
+	}
+
 	app := &application{
 		config:       cfg,
 		db:           db,
@@ -179,6 +209,7 @@ func run(logger *slog.Logger) error {
 		identity:     identitySvc,
 		identityHTTP: identityHTTP,
 		cookie:       cookie,
+		jobs:         jobs,
 	}
 
 	return app.serveHTTP()

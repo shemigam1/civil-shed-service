@@ -8,9 +8,11 @@ WHERE email = sqlc.arg(email)
   AND consumed_at IS NULL;
 
 -- name: InsertCode :exec
-INSERT INTO otp_codes (id, email, purpose, user_id, code_hash, expires_at)
+-- created_at comes from the app's clock, like every other time the service
+-- compares (expiry, cleanup), so they can't disagree.
+INSERT INTO otp_codes (id, email, purpose, user_id, code_hash, expires_at, created_at)
 VALUES (sqlc.arg(id), sqlc.arg(email), sqlc.arg(purpose), sqlc.narg(user_id),
-        sqlc.arg(code_hash), sqlc.arg(expires_at));
+        sqlc.arg(code_hash), sqlc.arg(expires_at), sqlc.arg(now));
 
 -- name: ClaimCodeAttempt :one
 -- Counts an attempt on the live code *before* the caller compares it, in one

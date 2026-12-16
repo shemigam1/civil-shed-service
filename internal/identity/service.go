@@ -91,11 +91,11 @@ type Service struct {
 	db     *database.DB
 	q      *store.Queries
 	clock  clock.Clock
-	mailer mail.Mailer
+	outbox mail.Outbox
 	codes  codeHasher
 }
 
-func NewService(db *database.DB, clk clock.Clock, mailer mail.Mailer, cfg Config) (*Service, error) {
+func NewService(db *database.DB, clk clock.Clock, outbox mail.Outbox, cfg Config) (*Service, error) {
 	if len(cfg.OTPSecret) < 32 {
 		return nil, errors.New("identity: OTP secret must be at least 32 bytes")
 	}
@@ -103,7 +103,7 @@ func NewService(db *database.DB, clk clock.Clock, mailer mail.Mailer, cfg Config
 		db:     db,
 		q:      store.New(db),
 		clock:  clk,
-		mailer: mailer,
+		outbox: outbox,
 		codes:  codeHasher{secret: cfg.OTPSecret},
 	}, nil
 }
@@ -369,33 +369,33 @@ func (s *Service) User(ctx context.Context, userID uuid.UUID) (User, error) {
 
 // Codes
 
-// issueCode retires older codes, stores the new one's hash, then emails it.
-// The email goes out only after the commit, so nobody receives a code that
-// isn't in the database. If sending fails, the stored code just expires.
+// issueCode retires older codes, stores the new one's hash and queues the
+// email, all in one transaction: the email job exists if and only if the code
+// does. A River worker sends it (with retries) after the commit, so the
+// request doesn't wait on the email provider.
 func (s *Service) issueCode(ctx context.Context, email string, purpose codePurpose, userID *uuid.UUID) error {
 	code := newCode()
 	now := s.clock.Now()
 
-	err := s.db.InTx(ctx, func(tx pgx.Tx) error {
+	return s.db.InTx(ctx, func(tx pgx.Tx) error {
 		q := s.q.WithTx(tx)
 		if err := q.RetireCodes(ctx, store.RetireCodesParams{Now: now, Email: email, Purpose: string(purpose)}); err != nil {
 			return err
 		}
-		return q.InsertCode(ctx, store.InsertCodeParams{
+		err := q.InsertCode(ctx, store.InsertCodeParams{
 			ID:        ids.New(),
 			Email:     email,
 			Purpose:   string(purpose),
 			UserID:    userID,
 			CodeHash:  s.codes.hash(email, purpose, code),
 			ExpiresAt: now.Add(codeTTL),
+			Now:       now,
 		})
+		if err != nil {
+			return err
+		}
+		return s.outbox.EnqueueTx(ctx, tx, codeMessage(email, purpose, code))
 	})
-	if err != nil {
-		return err
-	}
-
-	// TODO(M1 step 8): enqueue a River job instead of sending inline.
-	return s.mailer.Send(ctx, codeMessage(email, purpose, code))
 }
 
 func codeMessage(email string, purpose codePurpose, code string) mail.Message {

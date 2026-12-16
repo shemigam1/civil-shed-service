@@ -73,8 +73,14 @@ func (app *application) serveHTTP() error {
 		return err
 	}
 
-	// When River is added, stop it here (after HTTP, before the pool closes)
-	// so running jobs can finish.
+	// Stop River after HTTP (so requests can still enqueue) and before the
+	// pool closes, letting running jobs finish within the shutdown period.
+	app.logger.Info("stopping background jobs")
+	stopCtx, cancel := context.WithTimeout(context.Background(), defaultShutdownPeriod)
+	defer cancel()
+	if err := app.jobs.Stop(stopCtx); err != nil {
+		return fmt.Errorf("stop jobs: %w", err)
+	}
 
 	app.logger.Info("shutdown complete")
 	return nil

@@ -79,9 +79,9 @@ func (q *Queries) ConsumeCode(ctx context.Context, arg ConsumeCodeParams) (uuid.
 }
 
 const insertCode = `-- name: InsertCode :exec
-INSERT INTO otp_codes (id, email, purpose, user_id, code_hash, expires_at)
+INSERT INTO otp_codes (id, email, purpose, user_id, code_hash, expires_at, created_at)
 VALUES ($1, $2, $3, $4,
-        $5, $6)
+        $5, $6, $7)
 `
 
 type InsertCodeParams struct {
@@ -91,8 +91,11 @@ type InsertCodeParams struct {
 	UserID    *uuid.UUID
 	CodeHash  []byte
 	ExpiresAt time.Time
+	Now       time.Time
 }
 
+// created_at comes from the app's clock, like every other time the service
+// compares (expiry, cleanup), so they can't disagree.
 func (q *Queries) InsertCode(ctx context.Context, arg InsertCodeParams) error {
 	_, err := q.db.Exec(ctx, insertCode,
 		arg.ID,
@@ -101,6 +104,7 @@ func (q *Queries) InsertCode(ctx context.Context, arg InsertCodeParams) error {
 		arg.UserID,
 		arg.CodeHash,
 		arg.ExpiresAt,
+		arg.Now,
 	)
 	return err
 }
