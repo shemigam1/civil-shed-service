@@ -111,9 +111,16 @@ db/psql:
 # ==================================================================================== #
 
 ## migrations/new name=$1: create a new SQL migration
+# goose's placeholder (SELECT 'up SQL query') is valid SQL, so a server running
+# under air would apply it the moment the file appears and the real migration
+# would never run. Replace it with a call that fails until the file is edited.
 .PHONY: migrations/new
 migrations/new:
+	@test -n "${name}" || { echo "usage: make migrations/new name=create_things"; exit 1; }
 	go run github.com/pressly/goose/v3/cmd/goose@$(GOOSE_VERSION) -dir=./internal/migrations -s create ${name} sql
+	@f=$$(ls -t internal/migrations/*.sql | head -1); \
+	  perl -pi -e "s/^SELECT 'up SQL query';/SELECT write_this_migration_before_applying_it();/; s/^SELECT 'down SQL query';/SELECT write_this_migration_before_applying_it();/" "$$f"; \
+	  echo "Created $$f (it won't apply until you replace the placeholder)"
 
 ## migrations/up: apply all pending migrations
 .PHONY: migrations/up

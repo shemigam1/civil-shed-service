@@ -3,17 +3,18 @@ package main
 import (
 	"net/http"
 
+	"github.com/shemigami/civil-shed-service/internal/auth"
 	"github.com/shemigami/civil-shed-service/internal/httpx"
 )
 
 // routes builds the whole handler tree. The API lives under /api on the same
 // origin as the app, so the session cookie needs no CORS.
 //
-// Each module will register its own routes on the api router, e.g.
-// identityHandler.Routes(api).
+// Each module registers its own routes on the api router.
 func (app *application) routes() (http.Handler, error) {
 	api := httpx.NewRouter()
 	api.Handle("GET /status", httpx.HandlerFunc(app.status))
+	app.identityHTTP.Routes(api)
 
 	root := http.NewServeMux()
 	root.Handle("/api/", http.StripPrefix("/api", api))
@@ -33,5 +34,6 @@ func (app *application) routes() (http.Handler, error) {
 		httpx.LogRequests(app.logger, app.config.trustedProxies),
 		httpx.RecoverPanic,
 		crossOrigin,
+		auth.Middleware(app.identity, app.cookie),
 	), nil
 }

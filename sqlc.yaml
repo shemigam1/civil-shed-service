@@ -53,3 +53,16 @@ sql:
   #       emit_pointers_for_null_types: true
   #       emit_empty_slices: true
   #       omit_unused_structs: true
+
+  - name: identity
+    engine: postgresql
+    schema: internal/migrations
+    queries: internal/identity/queries
+    gen:
+      go:
+        package: store
+        out: internal/identity/store
+        sql_package: pgx/v5
+        emit_pointers_for_null_types: true
+        emit_empty_slices: true
+        omit_unused_structs: true

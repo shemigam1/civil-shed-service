@@ -66,3 +66,112 @@ Sec-Fetch-Site: cross-site
 GET localhost:6688/api/status
 
 ###
+
+
+# ─── Identity (M1) ───────────────────────────────────────────────────────────
+# Sign-in flow. The HTTP Client keeps cookies between requests like a browser,
+# so after "Verify the code" the following requests are signed in.
+#
+# In development the code isn't emailed: it's printed in the server log
+# ("email (not sent, development mailer)"). Paste it into @code below.
+
+@email = ada@example.com
+@code = 000000
+@studentEmail = 190404001@live.unilag.edu.ng
+@studentCode = 000000
+
+### Not signed in: 401
+GET {{base}}/api/me
+
+> {%
+    client.test("401 unauthorized", () => {
+        client.assert(response.status === 401, "status " + response.status);
+        client.assert(response.body.error.code === "unauthorized", "code " + response.body.error.code);
+    });
+%}
+
+### Request a sign-in code (then copy it from the server log into @code)
+POST {{base}}/api/auth/code
+Content-Type: application/json
+
+{"email": "{{email}}"}
+
+> {%
+    client.test("202 code sent", () => {
+        client.assert(response.status === 202, "status " + response.status);
+        client.assert(response.body.expires_in_seconds === 600, "expires_in_seconds");
+    });
+%}
+
+### Verify the code: signs in and sets the session cookie
+POST {{base}}/api/auth/verify
+Content-Type: application/json
+
+{"email": "{{email}}", "code": "{{code}}"}
+
+> {%
+    client.test("200 signed in", () => {
+        client.assert(response.status === 200, "status " + response.status + " " + JSON.stringify(response.body));
+        client.assert(response.headers.valueOf("Set-Cookie").startsWith("__Host-cs_sess="), "session cookie");
+    });
+%}
+
+### Who am I
+GET {{base}}/api/me
+
+> {%
+    client.test("200 with user", () => {
+        client.assert(response.status === 200, "status " + response.status);
+        client.assert(response.body.emails.length >= 1, "emails");
+    });
+%}
+
+### Add a student email (then copy its code from the log into @studentCode)
+POST {{base}}/api/me/student-email
+Content-Type: application/json
+
+{"email": "{{studentEmail}}"}
+
+> {%
+    client.test("202 code sent", () => {
+        client.assert(response.status === 202, "status " + response.status + " " + JSON.stringify(response.body));
+    });
+%}
+
+### Verify the student email: account becomes verified
+POST {{base}}/api/me/student-email/verify
+Content-Type: application/json
+
+{"email": "{{studentEmail}}", "code": "{{studentCode}}"}
+
+> {%
+    client.test("200 verified", () => {
+        client.assert(response.status === 200, "status " + response.status + " " + JSON.stringify(response.body));
+        client.assert(response.body.verified === true, "verified");
+    });
+%}
+
+### Wrong domain for a student email: 422 not_student_email
+POST {{base}}/api/me/student-email
+Content-Type: application/json
+
+{"email": "someone@gmail.com"}
+
+> {%
+    client.test("422 not_student_email", () => {
+        client.assert(response.status === 422, "status " + response.status);
+        client.assert(response.body.error.code === "not_student_email", "code " + response.body.error.code);
+    });
+%}
+
+### Log out this device: 204, cookie cleared
+POST {{base}}/api/auth/logout
+
+> {%
+    client.test("204", () => client.assert(response.status === 204, "status " + response.status));
+%}
+
+### Log out every device
+POST {{base}}/api/auth/logout-all
+
+###

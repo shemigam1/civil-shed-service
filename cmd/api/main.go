@@ -10,8 +10,12 @@ import (
 	"runtime/debug"
 	"strings"
 
+	"github.com/shemigami/civil-shed-service/internal/auth"
+	"github.com/shemigami/civil-shed-service/internal/clock"
 	"github.com/shemigami/civil-shed-service/internal/database"
 	"github.com/shemigami/civil-shed-service/internal/env"
+	"github.com/shemigami/civil-shed-service/internal/identity"
+	"github.com/shemigami/civil-shed-service/internal/mail"
 	"github.com/shemigami/civil-shed-service/internal/request"
 	"github.com/shemigami/civil-shed-service/internal/version"
 
@@ -40,7 +44,12 @@ func newLogger(appEnv string) *slog.Logger {
 	return slog.New(slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 }
 
+// devOTPSecret is the value shipped in .env.example. Fine locally, refused
+// anywhere else.
+const devOTPSecret = "dev-only-otp-secret-do-not-use-in-production"
+
 type config struct {
+	appEnv         string
 	httpPort       int
 	trustedProxies []netip.Prefix
 	trustedOrigins []string
@@ -54,17 +63,26 @@ type config struct {
 		dsn         string
 		automigrate bool
 	}
+	// otpSecret keys the HMAC of one-time sign-in codes.
+	otpSecret string
+	// mailDriver picks how email is sent: "log" (development only) for now.
+	mailDriver string
 }
 
 type application struct {
 	config config
 	db     *database.DB
 	logger *slog.Logger
+
+	identity     *identity.Service
+	identityHTTP *identity.Handler
+	cookie       auth.Cookie
 }
 
 func run(logger *slog.Logger) error {
 	var cfg config
 
+	cfg.appEnv = env.GetString("APP_ENV", "development")
 	cfg.httpPort = env.GetInt("HTTP_PORT", 6688)
 	cfg.db.dsn = env.GetString("DB_DSN", "postgres://civilshed:civilshed@localhost:5433/civilshed?sslmode=disable")
 	cfg.db.automigrate = env.GetBool("DB_AUTOMIGRATE", true)
@@ -94,6 +112,20 @@ func run(logger *slog.Logger) error {
 		}
 	}
 
+	cfg.otpSecret = env.GetString("OTP_SECRET", "")
+	if len(cfg.otpSecret) < 32 {
+		return fmt.Errorf("OTP_SECRET must be at least 32 characters (generate one with: openssl rand -hex 32)")
+	}
+	if cfg.otpSecret == devOTPSecret && cfg.appEnv != "development" {
+		return fmt.Errorf("OTP_SECRET is the development value from .env.example; set a real one")
+	}
+
+	cfg.mailDriver = env.GetString("MAIL_DRIVER", "log")
+	if cfg.mailDriver == "log" && cfg.appEnv != "development" {
+		// The log mailer writes sign-in codes to the logs.
+		return fmt.Errorf("MAIL_DRIVER=log is only allowed when APP_ENV=development")
+	}
+
 	showVersion := flag.Bool("version", false, "display version and exit")
 
 	flag.Parse()
@@ -118,10 +150,35 @@ func run(logger *slog.Logger) error {
 		}
 	}
 
+	var mailer mail.Mailer
+	switch cfg.mailDriver {
+	case "log":
+		mailer = mail.LogMailer{Logger: logger}
+	default:
+		return fmt.Errorf("MAIL_DRIVER %q not supported yet", cfg.mailDriver)
+	}
+
+	clk := clock.Real{}
+	cookie := auth.Cookie{Now: clk.Now}
+
+	identitySvc, err := identity.NewService(db, clk, mailer, identity.Config{OTPSecret: []byte(cfg.otpSecret)})
+	if err != nil {
+		return err
+	}
+	identityHTTP := identity.NewHandler(identitySvc, cookie, cfg.trustedProxies)
+
+	// Background housekeeping stops when run returns.
+	bgCtx, stopBackground := context.WithCancel(ctx)
+	defer stopBackground()
+	identityHTTP.SweepLimits(bgCtx)
+
 	app := &application{
-		config: cfg,
-		db:     db,
-		logger: logger,
+		config:       cfg,
+		db:           db,
+		logger:       logger,
+		identity:     identitySvc,
+		identityHTTP: identityHTTP,
+		cookie:       cookie,
 	}
 
 	return app.serveHTTP()

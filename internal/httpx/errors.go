@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"runtime/debug"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shemigami/civil-shed-service/internal/request"
 	"github.com/shemigami/civil-shed-service/internal/validator"
@@ -63,6 +66,15 @@ func Forbidden(message string) *Error {
 
 func NotFound() *Error {
 	return NewError(http.StatusNotFound, CodeNotFound, "The requested resource could not be found.")
+}
+
+// RateLimited is a 429 with Retry-After (whole seconds, rounded up).
+func RateLimited(retryAfter time.Duration) *Error {
+	secs := int(math.Ceil(retryAfter.Seconds()))
+	e := NewError(http.StatusTooManyRequests, CodeRateLimited,
+		fmt.Sprintf("Too many requests. Try again in %d seconds.", secs))
+	e.Headers = http.Header{"Retry-After": {strconv.Itoa(secs)}}
+	return e
 }
 
 func MethodNotAllowed(method string, allow string) *Error {
